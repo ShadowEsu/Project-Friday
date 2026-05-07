@@ -11,6 +11,24 @@
 <body>
 
   <div class="layout">
+    <aside class="dashboard-panel">
+      <header class="panel-header">Dashboard</header>
+      <div class="dashboard-content">
+        <section>
+          <h3>Today</h3>
+          <div id="reminders-today" class="reminder-list"></div>
+        </section>
+        <section>
+          <h3>Upcoming</h3>
+          <div id="reminders-upcoming" class="reminder-list"></div>
+        </section>
+        <section>
+          <h3>Overdue</h3>
+          <div id="reminders-overdue" class="reminder-list"></div>
+        </section>
+      </div>
+    </aside>
+
     <section class="hero">
       <div
         id="circle"
@@ -69,6 +87,71 @@
       const circle = document.getElementById("circle");
       circle.dataset.state = data.state || "idle";
     });
+
+    async function fetchReminders() {
+      const res = await fetch((BACKEND || "") + "/api/reminders");
+      const reminders = await res.json();
+      renderReminders(reminders);
+    }
+
+    function renderReminders(reminders) {
+      const todayList = document.getElementById("reminders-today");
+      const upcomingList = document.getElementById("reminders-upcoming");
+      const overdueList = document.getElementById("reminders-overdue");
+
+      todayList.innerHTML = "";
+      upcomingList.innerHTML = "";
+      overdueList.innerHTML = "";
+
+      const now = new Date();
+      const endOfToday = new Date();
+      endOfToday.setHours(23, 59, 59, 999);
+
+      reminders.forEach(r => {
+        if (r.status !== "pending") return;
+
+        const rDate = new Date(r.remind_at);
+        const item = document.createElement("div");
+        item.className = "reminder-item";
+        item.innerHTML = `
+          <div class="reminder-info">
+            <span class="reminder-label">${r.label}</span>
+            <span class="reminder-time">${rDate.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+          </div>
+          <div class="reminder-actions">
+            <button onclick="markDone(${r.id})">✓</button>
+            <button onclick="snooze(${r.id})">zZ</button>
+          </div>
+        `;
+
+        if (rDate < now) {
+          overdueList.appendChild(item);
+        } else if (rDate <= endOfToday) {
+          todayList.appendChild(item);
+        } else {
+          upcomingList.appendChild(item);
+        }
+      });
+    }
+
+    async function markDone(id) {
+      await fetch((BACKEND || "") + `/api/reminders/${id}/done`, { method: "POST" });
+      fetchReminders();
+    }
+
+    async function snooze(id) {
+      await fetch((BACKEND || "") + `/api/reminders/${id}/snooze`, { method: "POST" });
+      fetchReminders();
+    }
+
+    socket.on("reminders_update", fetchReminders);
+    socket.on("reminder_fired", (r) => {
+      console.log("Reminder fired:", r);
+      fetchReminders();
+    });
+
+    // Initial load
+    fetchReminders();
   </script>
 
 </body>

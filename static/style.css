@@ -30,10 +30,11 @@ body {
   justify-content: center;
 }
 
+.dashboard-panel,
 .chat-panel {
-  width: 28%;
-  min-width: 260px;
-  max-width: 360px;
+  width: 24%;
+  min-width: 220px;
+  max-width: 320px;
   display: flex;
   flex-direction: column;
   backdrop-filter: blur(16px);
@@ -42,10 +43,19 @@ body {
     rgba(255, 255, 255, 0.05),
     rgba(0, 0, 0, 0.88)
   );
+}
+
+.dashboard-panel {
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: 10px 0 40px rgba(0, 0, 0, 0.9);
+}
+
+.chat-panel {
   border-left: 1px solid rgba(255, 255, 255, 0.07);
   box-shadow: -10px 0 40px rgba(0, 0, 0, 0.9);
 }
 
+.panel-header,
 .chat-header {
   display: flex;
   align-items: center;
@@ -55,6 +65,7 @@ body {
   font-size: 13px;
   text-transform: uppercase;
   letter-spacing: 0.1em;
+  opacity: 0.8;
 }
 
 .chat-title {
@@ -75,6 +86,82 @@ body {
 .status-dot.online {
   background: #ffffff;
   box-shadow: 0 0 10px rgba(255, 255, 255, 0.9);
+}
+
+.dashboard-content {
+  flex: 1;
+  padding: 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.dashboard-content h3 {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  margin: 0 0 8px 0;
+  opacity: 0.5;
+}
+
+.reminder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reminder-item {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reminder-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.reminder-label {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reminder-time {
+  font-size: 10px;
+  opacity: 0.4;
+}
+
+.reminder-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.reminder-actions button {
+  background: rgba(255, 255, 255, 0.1);
+  border: none;
+  color: white;
+  border-radius: 4px;
+  width: 24px;
+  height: 24px;
+  cursor: pointer;
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.reminder-actions button:hover {
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .chat {

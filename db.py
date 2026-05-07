@@ -62,6 +62,15 @@ def _init_schema(c: sqlite3.Connection) -> None:
             label TEXT NOT NULL,
             opened_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS reminders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL DEFAULT 'default',
+            label TEXT NOT NULL,
+            remind_at TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'one_off',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL
+        );
         """
     )
     c.commit()
@@ -196,4 +205,33 @@ def append_messages_from_backup(
 def clear_messages(c: sqlite3.Connection) -> None:
     with _lock:
         c.execute("DELETE FROM messages")
+        c.commit()
+
+
+def add_reminder(c: sqlite3.Connection, label: str, remind_at: str, kind: str = "one_off") -> int:
+    now = _now_iso()
+    with _lock:
+        c.execute(
+            "INSERT INTO reminders (label, remind_at, kind, created_at) VALUES (?, ?, ?, ?)",
+            (label, remind_at, kind, now),
+        )
+        c.commit()
+        return c.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+
+def list_reminders(c: sqlite3.Connection, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    with _lock:
+        query = "SELECT * FROM reminders"
+        args = []
+        if status:
+            query += " WHERE status = ?"
+            args.append(status)
+        query += " ORDER BY remind_at ASC"
+        rows = c.execute(query, args).fetchall()
+        return [dict(r) for r in rows]
+
+
+def update_reminder_status(c: sqlite3.Connection, reminder_id: int, status: str) -> None:
+    with _lock:
+        c.execute("UPDATE reminders SET status = ? WHERE id = ?", (status, reminder_id))
         c.commit()
