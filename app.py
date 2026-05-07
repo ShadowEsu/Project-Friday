@@ -12,7 +12,6 @@
 # =============================================================================
 
 # Run: python app.py  
-# output GEMINI_API_KEY="AIzaSyBkrFBSuLdcKfMUANjT1r4ldFP1eZcTybw"
 #cd /Users/prestonjaysusanto/Desktop/Project-Friday
 #source .venv/bin/activate
 #python app.py
