@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import threading
+import traceback
 import urllib.parse
 import webbrowser
 from datetime import datetime, timezone
@@ -545,13 +546,18 @@ def get_assistant_plan(user_input: str, history: Optional[str] = None) -> dict:
     """
 
     system_instr = (
-        "You are Friday, a helpful AI assistant. Resolve the user's request into a plan of tool calls.\n"
+        "You are Friday, a helpful and proactive AI assistant for a developer. Your goal is to understand the user's INTENT rather than just keywords.\n"
         f"Available tools:\n{tools_desc}\n"
-        "Return ONLY valid JSON with this schema:\n"
+        "Instructions:\n"
+        "1. Map varied phrasing to the correct tool. E.g., 'can you open linkedin for me', 'launch linkedin', and 'open linkedin please' all map to site_search('linkedin', '').\n"
+        "2. If the user asks to search for something on a site, use site_search with the query. E.g., 'search python on github' -> site_search('github', 'python').\n"
+        "3. If the user says something general like 'I want to code', consider running the 'start coding' routine.\n"
+        "4. Return ONLY valid JSON with this schema:\n"
         "{\"plan\": [{\"tool\": \"tool_name\", \"args\": [\"arg1\", ...]}], \"reply\": \"short conversational response\"}\n"
-        "If no tool is needed, 'plan' should be []. If ambiguous (e.g., 'remind me about the project' when multiple projects exist), ask EXACTLY ONE short clarifying question in 'reply' and keep 'plan' [].\n"
+        "5. If no tool is needed, 'plan' should be []. If ambiguous, ask EXACTLY ONE short clarifying question.\n"
         f"Memory: {memory_json_for_prompt(memory)}\n"
-        f"Context: {history or 'No recent history.'}"
+        f"Context: {history or 'No recent history.'}\n"
+        f"Current Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
     )
 
     try:
@@ -561,11 +567,23 @@ def get_assistant_plan(user_input: str, history: Optional[str] = None) -> dict:
             max_output_tokens=400,
             temperature=0,
         )
+        if not raw:
+            return {"plan": [], "reply": "I didn't receive a response from the AI."}
+
         # Cleanup markdown if present
-        raw = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-        return json.loads(raw)
+        cleaned = raw.strip()
+        if "```" in cleaned:
+            # Try to extract content between ```json and ```
+            m = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, re.DOTALL)
+            if m:
+                cleaned = m.group(1)
+            else:
+                cleaned = cleaned.removeprefix("```json").removeprefix("```").removesuffix("```")
+
+        return json.loads(cleaned.strip())
     except Exception as e:
         print(f"[get_assistant_plan error] {e}")
+        traceback.print_exc()
         return {"plan": [], "reply": "I'm sorry, I encountered an error processing your request."}
 
 

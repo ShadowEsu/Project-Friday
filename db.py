@@ -7,8 +7,11 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from supabase import create_client, Client
+
 _lock = threading.Lock()
 _conn: Optional[sqlite3.Connection] = None
+_supabase: Optional[Client] = None
 
 
 def _now_iso() -> str:
@@ -17,6 +20,19 @@ def _now_iso() -> str:
 
 def db_path() -> str:
     return os.environ.get("FRIDAY_DB_PATH", "./friday.db")
+
+
+def get_supabase() -> Optional[Client]:
+    global _supabase
+    if _supabase is None:
+        url = os.environ.get("SUPABASE_URL")
+        key = os.environ.get("SUPABASE_KEY")
+        if url and key:
+            try:
+                _supabase = create_client(url, key)
+            except Exception as e:
+                print(f"[Supabase init error] {e}")
+    return _supabase
 
 
 def get_conn() -> sqlite3.Connection:
@@ -135,6 +151,17 @@ def persist_memory(c: sqlite3.Connection, data: Dict[str, Any]) -> None:
             c.rollback()
             raise
 
+    # Optional Supabase sync
+    sb = get_supabase()
+    if sb:
+        try:
+            # For memory, we'll use a simple upsert if possible, or just replace
+            rows = [{"key": k, "value": _value_to_text(v), "updated_at": now} for k, v in data.items()]
+            if rows:
+                sb.table("memory").upsert(rows).execute()
+        except Exception as e:
+            print(f"[Supabase memory sync error] {e}")
+
 
 def get_or_create_default_conversation(c: sqlite3.Connection) -> int:
     with _lock:
@@ -154,12 +181,26 @@ def get_or_create_default_conversation(c: sqlite3.Connection) -> int:
 
 
 def add_message(c: sqlite3.Connection, conversation_id: int, role: str, content: str) -> None:
+    now = _now_iso()
     with _lock:
         c.execute(
             "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-            (conversation_id, role, content, _now_iso()),
+            (conversation_id, role, content, now),
         )
         c.commit()
+
+    # Optional Supabase sync
+    sb = get_supabase()
+    if sb:
+        try:
+            sb.table("messages").insert({
+                "conversation_id": conversation_id,
+                "role": role,
+                "content": content,
+                "created_at": now
+            }).execute()
+        except Exception as e:
+            print(f"[Supabase message sync error] {e}")
 
 
 def list_messages_for_export(c: sqlite3.Connection) -> List[Dict[str, Any]]:
@@ -216,7 +257,23 @@ def add_reminder(c: sqlite3.Connection, label: str, remind_at: str, kind: str = 
             (label, remind_at, kind, now),
         )
         c.commit()
-        return c.execute("SELECT last_insert_rowid()").fetchone()[0]
+        rid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    # Optional Supabase sync
+    sb = get_supabase()
+    if sb:
+        try:
+            sb.table("reminders").insert({
+                "label": label,
+                "remind_at": remind_at,
+                "kind": kind,
+                "status": "pending",
+                "created_at": now
+            }).execute()
+        except Exception as e:
+            print(f"[Supabase reminder sync error] {e}")
+
+    return rid
 
 
 def list_reminders(c: sqlite3.Connection, status: Optional[str] = None) -> List[Dict[str, Any]]:
