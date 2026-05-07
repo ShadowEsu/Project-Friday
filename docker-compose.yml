@@ -1,0 +1,15 @@
+services:
+  friday:
+    build: .
+    ports:
+      - "${FRIDAY_PORT:-5001}:5001"
+    env_file:
+      - .env
+    environment:
+      FRIDAY_HOST: "0.0.0.0"
+      FRIDAY_PORT: "5001"
+      FRIDAY_DB_PATH: "/app/data/friday.db"
+    volumes:
+      - ./data:/app/data
+    working_dir: /app
+    command: ["python", "app.py"]

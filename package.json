@@ -1,0 +1,9 @@
+{
+  "name": "friday",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "python app.py",
+    "start": "python app.py"
+  }
+}

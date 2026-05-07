@@ -1,0 +1,11 @@
+__pycache__
+*.py[cod]
+*.db
+.env
+.git
+.gitignore
+.venv
+venv
+conversation_log.txt
+.pytest_cache
+.DS_Store

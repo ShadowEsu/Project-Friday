@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Voice AI</title>
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400..700&display=swap" rel="stylesheet">
+</head>
+<body>
+
+  <div class="layout">
+    <section class="hero">
+      <div
+        id="circle"
+        class="orb big"
+        onclick="toggle()"
+      >
+        <div class="orb-core"></div>
+        <div class="orb-glow"></div>
+        <div class="orb-ring orb-ring-1"></div>
+        <div class="orb-ring orb-ring-2"></div>
+        <div class="orb-label">Tap to start</div>
+      </div>
+    </section>
+
+    <aside class="chat-panel">
+      <header class="chat-header">
+        <span class="chat-title">Chat</span>
+        <span id="status-dot" class="status-dot offline"></span>
+      </header>
+      <div id="chat" class="chat"></div>
+    </aside>
+  </div>
+
+  <script>
+    // Connect to Flask backend (port 5001). Works whether page is from Flask or Live Server.
+    const BACKEND = (window.location.port === "5001" ? "" : (window.location.protocol + "//" + window.location.hostname + ":5001"));
+    const socket = BACKEND ? io(BACKEND) : io();
+    let active = false;
+
+    async function toggle() {
+      const res = await fetch((BACKEND || "") + "/toggle", { method: "POST" });
+      const data = await res.json();
+      active = data.listening;
+
+      const circle = document.getElementById("circle");
+      const statusDot = document.getElementById("status-dot");
+
+      circle.classList.toggle("active", active);
+      statusDot.classList.toggle("online", active);
+      statusDot.classList.toggle("offline", !active);
+    }
+
+    socket.on("message", (data) => {
+      const chat = document.getElementById("chat");
+      const row = document.createElement("div");
+      row.className = data.who;
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.innerText = data.text;
+      row.appendChild(bubble);
+      chat.appendChild(row);
+      chat.scrollTop = chat.scrollHeight;
+    });
+
+    socket.on("status", (data) => {
+      const circle = document.getElementById("circle");
+      circle.dataset.state = data.state || "idle";
+    });
+  </script>
+
+</body>
+</html>
