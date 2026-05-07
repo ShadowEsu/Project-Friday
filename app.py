@@ -87,8 +87,8 @@ def _int_env(key: str, default: int) -> int:
 
 # Latency tuning (see .env.example). Lower pause = faster “end of sentence” detection; may clip pauses.
 ear = sr.Recognizer()
-ear.pause_threshold = _float_env("FRIDAY_PAUSE_THRESHOLD", 0.72)
-ear.energy_threshold = _int_env("FRIDAY_ENERGY_THRESHOLD", 400)
+ear.pause_threshold = _float_env("FRIDAY_PAUSE_THRESHOLD", 0.5)
+ear.energy_threshold = _int_env("FRIDAY_ENERGY_THRESHOLD", 300)
 ear.dynamic_energy_threshold = True
 
 # Prompt / generation size (smaller → fewer tokens → faster API)
@@ -103,6 +103,7 @@ FRIDAY_PHRASE_TIME_LIMIT = _int_env("FRIDAY_PHRASE_TIME_LIMIT", 12)
 # Global state
 listening = False
 speaking = False
+_tts_process: Optional[subprocess.Popen] = None
 MEMORY_FILE = os.environ.get("FRIDAY_MEMORY_PATH", "memory.json")
 friday_db.get_conn()
 memory = friday_db.load_memory_dict(friday_db.get_conn())
@@ -118,7 +119,7 @@ def _get_conversation_id() -> int:
 
 
 # -----------------------------------------------------------------------------
-# 2. OPEN / FILE HELPERS
+# 2. TOOL REGISTRY & HELPERS
 # -----------------------------------------------------------------------------
 
 def open_url(url: str) -> bool:
@@ -160,6 +161,118 @@ def open_mac_app(app_name: str) -> bool:
         return False
 
 
+def open_folder(path_or_alias: str) -> bool:
+    """Open a folder by path or common alias."""
+    HOME = os.path.expanduser("~")
+    FOLDER_ALIASES = {
+        "downloads": f"{HOME}/Downloads",
+        "download": f"{HOME}/Downloads",
+        "project friday": f"{HOME}/Downloads/Project Friday",
+        "documents": f"{HOME}/Documents",
+        "desktop": f"{HOME}/Desktop",
+    }
+    path = FOLDER_ALIASES.get(path_or_alias.lower(), path_or_alias)
+    if os.path.isdir(path):
+        return open_path(path)
+    return False
+
+
+def google_search(query: str) -> bool:
+    """Open google.com search for the query."""
+    url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"
+    return open_in_chrome(url)
+
+
+def site_search(site: str, query: str) -> bool:
+    """Search a specific site (youtube, github, etc.) for a query."""
+    for s in SITE_SEARCHES:
+        if s["keyword"] == site.lower():
+            url = s["url_template"].format(q=urllib.parse.quote_plus(query))
+            return open_url(url)
+    return False
+
+
+def type_text(text: str, execute: bool = False) -> bool:
+    """Type text using AppleScript (macOS). If execute=True, presses Enter."""
+    safe_text = text.replace('"', '\\"')
+    script = f'tell application "System Events" to keystroke "{safe_text}"'
+    if execute:
+        script += '\ntell application "System Events" to key code 36' # 36 is Enter
+
+    try:
+        subprocess.run(["osascript", "-e", script], check=True)
+        return True
+    except Exception as e:
+        print(f"[type_text error] {e}")
+        return False
+
+
+def create_reminder(label: str, remind_at_iso: str, kind: str = "one_off") -> bool:
+    """Create a new reminder in the database."""
+    try:
+        conn = friday_db.get_conn()
+        friday_db.add_reminder(conn, label, remind_at_iso, kind)
+        socketio.emit("reminders_update")
+        return True
+    except Exception as e:
+        print(f"[create_reminder error] {e}")
+        return False
+
+
+def start_timer(duration_str: str, label: str = "Timer") -> bool:
+    """Start a timer for a given duration (e.g., '25 minutes')."""
+    # Simple parser for "N minutes" or "N seconds"
+    m = re.search(r"(\d+)\s*(minute|min|second|sec)", duration_str.lower())
+    if not m:
+        return False
+
+    amount = int(m.group(1))
+    unit = m.group(2)
+
+    seconds = amount * 60 if unit.startswith("min") else amount
+
+    def _timer():
+        import time
+        time.sleep(seconds)
+        msg = f"Timer '{label}' finished!"
+        print(msg)
+        socketio.emit("message", {"who": "ai", "text": msg})
+        speak(msg)
+
+    threading.Thread(target=_timer, daemon=True).start()
+    return True
+
+
+def run_routine(routine_name: str) -> tuple[bool, str]:
+    """Execute a sequence of tool calls defined for a routine."""
+    # Pre-defined routines for MVP. Later these could be in DB.
+    ROUTINES = {
+        "start coding": [
+            {"tool": "open_mac_app", "args": ["Visual Studio Code"]},
+            {"tool": "open_url", "args": ["https://github.com"]},
+            {"tool": "open_url", "args": ["https://claude.ai"]},
+        ],
+        "morning": [
+            {"tool": "open_url", "args": ["https://calendar.google.com"]},
+            {"tool": "open_url", "args": ["https://mail.google.com"]},
+        ]
+    }
+
+    steps = ROUTINES.get(routine_name.lower())
+    if not steps:
+        return False, f"I don't know the routine '{routine_name}'."
+
+    results = []
+    for step in steps:
+        tool_name = step.get("tool")
+        args = step.get("args", [])
+        if tool_name in TOOL_REGISTRY:
+            ok = TOOL_REGISTRY[tool_name](*args)
+            results.append(ok)
+
+    return any(results), f"I started your {routine_name} routine."
+
+
 def search_and_open_file(query: str) -> tuple[bool, str]:
     """
     Search Downloads, Documents, Desktop for files matching the query.
@@ -193,6 +306,22 @@ def search_and_open_file(query: str) -> tuple[bool, str]:
         return False, f"I couldn't find anything matching '{query}' in Downloads, Documents, or Desktop."
     path, name = matches[0]
     return (True, f"Opened {name}.") if open_path(path) else (False, "Could not open that file.")
+
+
+TOOL_REGISTRY = {
+    "open_url": open_url,
+    "open_in_chrome": open_in_chrome,
+    "open_mac_app": open_mac_app,
+    "open_path": open_path,
+    "open_folder": open_folder,
+    "google_search": google_search,
+    "site_search": site_search,
+    "run_routine": run_routine,
+    "search_and_open_file": search_and_open_file,
+    "start_timer": start_timer,
+    "type_text": type_text,
+    "create_reminder": create_reminder,
+}
 
 
 # -----------------------------------------------------------------------------
@@ -396,56 +525,48 @@ def gemini_generate(
     return (response.text or "").strip()
 
 
-def resolve_open_intent(user_text: str) -> dict:
+def get_assistant_plan(user_input: str, history: Optional[str] = None) -> dict:
     """
-    Use AI to figure out: open a URL, open a file, or just chat.
-    Handles phrases like "open dvc home page" or "open my pdf in downloads".
-    Returns {"action": "open_url"|"open_file"|"chat", "url"?: str, "search"?: str}
+    Use AI to resolve user intent into a 'plan' (list of tool calls) and a 'reply'.
+    Returns: {"plan": [{"tool": "name", "args": [...]}], "reply": "..."}
     """
-    text = user_text.strip()
-    for prefix in ("open ", "launch ", "show "):
-        if text.lower().startswith(prefix):
-            phrase = text[len(prefix):].strip()
-            break
-    else:
-        return {"action": "chat"}
-    if not phrase:
-        return {"action": "chat"}
+    tools_desc = """
+    - open_url(url: str): Opens a website.
+    - open_in_chrome(url: str): Opens a website in Chrome.
+    - open_mac_app(app_name: str): Launches a macOS app (e.g., 'WhatsApp', 'Spotify', 'Visual Studio Code').
+    - open_folder(path_or_alias: str): Opens a folder (e.g., 'downloads', 'desktop').
+    - google_search(query: str): Searches Google.
+    - site_search(site: str, query: str): Searches a site (youtube, github, linkedin, google, new york times).
+    - run_routine(routine_name: str): Runs a routine ('start coding', 'morning').
+    - search_and_open_file(query: str): Searches and opens a file.
+    - start_timer(duration_str: str, label: str): Starts a timer (e.g., '5 minutes').
+    - type_text(text: str, execute: bool): Types text into the focused app. Set execute=True to press Enter.
+    - create_reminder(label: str, remind_at_iso: str, kind: str): Creates a reminder. 'remind_at_iso' must be ISO 8601 string.
+    """
 
-    low = phrase.lower()
-
-    # Quick wins - skip AI for common cases
-    if low in ("youtube", "youtube.com", "youtube.com/"):
-        return {"action": "open_url", "url": "https://www.youtube.com"}
+    system_instr = (
+        "You are Friday, a helpful AI assistant. Resolve the user's request into a plan of tool calls.\n"
+        f"Available tools:\n{tools_desc}\n"
+        "Return ONLY valid JSON with this schema:\n"
+        "{\"plan\": [{\"tool\": \"tool_name\", \"args\": [\"arg1\", ...]}], \"reply\": \"short conversational response\"}\n"
+        "If no tool is needed, 'plan' should be []. If ambiguous (e.g., 'remind me about the project' when multiple projects exist), ask EXACTLY ONE short clarifying question in 'reply' and keep 'plan' [].\n"
+        f"Memory: {memory_json_for_prompt(memory)}\n"
+        f"Context: {history or 'No recent history.'}"
+    )
 
     try:
         raw = gemini_generate(
-            (
-                "Interpret 'open X' commands. Return ONLY valid JSON, no markdown.\n"
-                "URL: {\"action\":\"open_url\",\"url\":\"https://...\"}\n"
-                "File: {\"action\":\"open_file\",\"search\":\"search terms\"}\n"
-                "Examples: 'youtube'->{\"action\":\"open_url\",\"url\":\"https://youtube.com\"}; "
-                "'my pdf'->{\"action\":\"open_file\",\"search\":\"pdf\"}; "
-                "'dvc'->{\"action\":\"open_url\",\"url\":\"https://dvc.org\"}\n"
-                "If unclear, return {\"action\":\"chat\"}"
-            ),
-            phrase,
-            max_output_tokens=80,
+            system_instr,
+            user_input,
+            max_output_tokens=400,
             temperature=0,
         )
-        raw = raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-        data = json.loads(raw)
-        action = data.get("action", "chat")
-        if action == "open_url" and data.get("url"):
-            url = data["url"]
-            if not url.startswith(("http://", "https://")):
-                url = "https://" + url
-            return {"action": "open_url", "url": url}
-        if action == "open_file" and data.get("search"):
-            return {"action": "open_file", "search": str(data["search"])}
+        # Cleanup markdown if present
+        raw = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        return json.loads(raw)
     except Exception as e:
-        print(f"[resolve_open error] {e}")
-    return {"action": "chat"}
+        print(f"[get_assistant_plan error] {e}")
+        return {"plan": [], "reply": "I'm sorry, I encountered an error processing your request."}
 
 
 def save_memory():
@@ -529,19 +650,64 @@ def listen() -> str:
         return ear.recognize_google(audio)
 
 
-def speak(text: str):
-    """Speak text using macOS 'say' command. Mutes mic while speaking to avoid feedback."""
-    global speaking
-    speaking = True
-    old_threshold = ear.energy_threshold
-    ear.energy_threshold = 4000  # Ignore speaker output
-    subprocess.Popen(["say", "-r", "240", text]).wait()
-    ear.energy_threshold = old_threshold
+def stop_speech():
+    """Stop the current TTS process if it's running."""
+    global _tts_process, speaking
+    if _tts_process and _tts_process.poll() is None:
+        _tts_process.terminate()
+        _tts_process.wait()  # Ensure it's fully cleaned up
+    _tts_process = None
     speaking = False
 
 
+def speak(text: str):
+    """Speak text using macOS 'say' command. Non-blocking and cancellable."""
+    global speaking, _tts_process
+    stop_speech()
+
+    speaking = True
+    _tts_process = subprocess.Popen(["say", "-r", "240", text])
+
+    def _wait():
+        global speaking
+        if _tts_process:
+            _tts_process.wait()
+        speaking = False
+
+    threading.Thread(target=_wait, daemon=True).start()
+
+
 # -----------------------------------------------------------------------------
-# 6. MAIN LOOP - Voice assistant logic
+# 6. SCHEDULER & BACKGROUND TASKS
+# -----------------------------------------------------------------------------
+
+def reminder_scheduler():
+    """Background thread to check for due reminders."""
+    import time
+    while True:
+        try:
+            conn = friday_db.get_conn()
+            now = datetime.now(timezone.utc).isoformat()
+            reminders = friday_db.list_reminders(conn, status="pending")
+            for r in reminders:
+                if r["remind_at"] <= now:
+                    msg = f"Reminder: {r['label']}"
+                    print(f"[SCHEDULER] Firing: {msg}")
+                    socketio.emit("message", {"who": "ai", "text": msg})
+                    socketio.emit("reminder_fired", r)
+                    speak(msg)
+                    friday_db.update_reminder_status(conn, r["id"], "fired")
+                    socketio.emit("reminders_update")
+        except Exception as e:
+            print(f"[scheduler error] {e}")
+        time.sleep(30)
+
+
+threading.Thread(target=reminder_scheduler, daemon=True).start()
+
+
+# -----------------------------------------------------------------------------
+# 7. MAIN LOOP - Voice assistant logic
 # -----------------------------------------------------------------------------
 
 def emit_ai_reply(reply: str):
@@ -554,93 +720,56 @@ def emit_ai_reply(reply: str):
 def run_assistant():
     """Main loop: listen -> handle command or chat -> respond."""
     global listening
-    HOME = os.path.expanduser("~")
-    FOLDER_ALIASES = {
-        "downloads": f"{HOME}/Downloads",
-        "download": f"{HOME}/Downloads",
-        "project friday": f"{HOME}/Downloads/Project Friday",
-        "documents": f"{HOME}/Documents",
-        "desktop": f"{HOME}/Desktop",
-    }
 
     while listening:
         try:
             print("Listening...")
             socketio.emit("status", {"state": "listening"})
             user_input = listen()
+
+            if speaking:
+                stop_speech()
+                print("Interrupted!")
+
             text = user_input.lower().strip()
+            if not text:
+                continue
 
             # Always show what the user said in the chat
             socketio.emit("message", {"who": "you", "text": user_input})
 
-            # --- HANDLER 0: Google search in Chrome ("search ...", "search for ...", "google search ...")
-            handled_search, reply_search = try_google_search(user_input)
-            if handled_search:
-                emit_ai_reply(reply_search)
-                continue
-
-            # --- HANDLER 1: Folder aliases ("open downloads", "open desktop")
-            phrase = ""
-            for prefix in ("open ", "launch ", "show "):
-                if text.startswith(prefix):
-                    phrase = text[len(prefix) :].strip()
-                    break
-            opened_folder = False
-            if phrase:
-                for alias, path in FOLDER_ALIASES.items():
-                    if alias in phrase and os.path.isdir(path):
-                        reply = f"I opened your {alias}." if open_path(path) else f"I couldn't open your {alias}."
-                        emit_ai_reply(reply)
-                        opened_folder = True
-                        break
-            if opened_folder:
-                continue
-
-            # --- HANDLER 1b: Apps & AI sites ("open whatsapp", "launch spotify", "show claude")
-            if phrase:
-                handled_shortcut, reply_shortcut = try_open_app_or_web_shortcut(phrase)
-                if handled_shortcut:
-                    emit_ai_reply(reply_shortcut)
-                    continue
-
-            # --- HANDLER 2: Site search ("open youtube and search cats", "open github search python")
-            if phrase:
-                handled, reply = try_site_search(phrase)
-                if handled:
-                    emit_ai_reply(reply)
-                    continue
-
-            # --- HANDLER 3: Smart open (AI resolves URLs like "open dvc", files like "open my pdf")
-            intent = resolve_open_intent(user_input)
-            if intent["action"] == "open_url":
-                ok = open_url(intent["url"])
-                emit_ai_reply(f"I opened {intent['url']} in your browser." if ok else "I couldn't open that.")
-                continue
-            if intent["action"] == "open_file":
-                ok, reply = search_and_open_file(intent["search"])
-                emit_ai_reply(reply)
-                continue
-
-            # --- HANDLER 4: Goodbye
+            # --- HANDLER 1: Goodbye
             if "goodbye" in text:
                 emit_ai_reply("Goodbye!")
                 listening = False
                 socketio.emit("status", {"state": "idle"})
                 break
 
-            # --- HANDLER 5: Normal chat (memory updates run in parallel — avoids a full extra API round-trip before reply)
+            # --- HANDLER 2: AI Plan & Resolve
             schedule_memory_update(user_input)
             socketio.emit("status", {"state": "thinking"})
-            reply = gemini_generate(
-                f"You know: {memory_json_for_prompt(memory)}. Reply in ONE sentence. Be direct and conversational.",
-                user_input,
-                max_output_tokens=CHAT_MAX_OUTPUT_TOKENS,
-            )
+
+            # Load last few messages for context
+            conn = friday_db.get_conn()
+            cid = _get_conversation_id()
+            history_rows = friday_db.list_messages_for_export(conn)[-6:]
+            history_str = "\n".join([f"{r['role']}: {r['content']}" for r in history_rows])
+
+            result = get_assistant_plan(user_input, history_str)
+            plan = result.get("plan", [])
+            reply = result.get("reply", "Done.")
+
+            # Execute plan
+            for step in plan:
+                tool_name = step.get("tool")
+                args = step.get("args", [])
+                if tool_name in TOOL_REGISTRY:
+                    print(f"Executing tool: {tool_name}({args})")
+                    TOOL_REGISTRY[tool_name](*args)
+
             socketio.emit("status", {"state": "speaking"})
             emit_ai_reply(reply)
 
-            conn = friday_db.get_conn()
-            cid = _get_conversation_id()
             friday_db.add_message(conn, cid, "user", user_input)
             friday_db.add_message(conn, cid, "ai", reply)
 
@@ -653,7 +782,7 @@ def run_assistant():
 
 
 # -----------------------------------------------------------------------------
-# 7. FLASK ROUTES
+# 8. FLASK ROUTES
 # -----------------------------------------------------------------------------
 
 @app.route("/")
@@ -759,6 +888,34 @@ def delete_memory(key):
         del memory[key]
         save_memory()
     return jsonify(memory)
+
+
+@app.route("/api/reminders", methods=["GET"])
+def get_reminders():
+    status = request.args.get("status")
+    reminders = friday_db.list_reminders(friday_db.get_conn(), status=status)
+    return jsonify(reminders)
+
+
+@app.route("/api/reminders/<int:rid>/done", methods=["POST"])
+def reminder_done(rid):
+    friday_db.update_reminder_status(friday_db.get_conn(), rid, "fired")
+    socketio.emit("reminders_update")
+    return jsonify({"ok": True})
+
+
+@app.route("/api/reminders/<int:rid>/snooze", methods=["POST"])
+def reminder_snooze(rid):
+    # For MVP, snooze = +15 minutes
+    import datetime as dt
+    conn = friday_db.get_conn()
+    new_time = (datetime.now(timezone.utc) + dt.timedelta(minutes=15)).isoformat()
+    # We update status to pending and set new remind_at
+    with friday_db._lock:
+        conn.execute("UPDATE reminders SET remind_at = ?, status = 'pending' WHERE id = ?", (new_time, rid))
+        conn.commit()
+    socketio.emit("reminders_update")
+    return jsonify({"ok": True})
 
 
 # -----------------------------------------------------------------------------
